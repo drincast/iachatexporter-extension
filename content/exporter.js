@@ -20,9 +20,8 @@ window.IAChatExporterExporter = {
    */
   exportToMarkdown(chatData, tags = []) {
     try {
-      // 1. Generación del bloque Frontmatter YAML.
-      // Se requiere el formato específico con comillas escapadas para evitar que títulos con caracteres especiales corrompan el YAML.
-      let markdown = '---\n';
+      // 1. Generación del bloque Frontmatter YAML con BOM para forzar codificación UTF-8 en editores de Windows.
+      let markdown = '\uFEFF---\n';
       markdown += `title: "${chatData.title.replace(/"/g, '\\"')}"\n`;
       markdown += `date: ${chatData.date}\n`;
       markdown += `source: ${chatData.source}\n`;
@@ -33,9 +32,19 @@ window.IAChatExporterExporter = {
       markdown += `# ${chatData.title}\n\n`;
 
       // 3. Conversión de mensajes a Markdown.
-      chatData.messages.forEach(msg => {
-        const messageMarkdown = convertNodeToMarkdown(msg.element).trim();
-        
+      const messages = chatData.messages.map(msg => ({
+        author: msg.author,
+        text: convertNodeToMarkdown(msg.element).trim()
+      }));
+
+      // Los avisos van en el archivo porque el popup puede cerrarse antes de mostrarlos.
+      [chatData.warning, getEmptyMessagesWarning(messages)].filter(Boolean).forEach(warning => {
+        markdown += `> ⚠️ ${warning}\n\n`;
+      });
+
+      messages.forEach(msg => {
+        const messageMarkdown = msg.text;
+
         if (msg.author === 'user') {
           markdown += `### 🧑 Tú\n${messageMarkdown}\n\n---\n\n`;
         } else {
@@ -52,7 +61,7 @@ window.IAChatExporterExporter = {
       markdown += `*Exportado con IAChatExporter · ${formattedTime}*\n`;
 
       // Se realiza una limpieza de saltos de línea sobrantes acumulados en el procesamiento recursivo.
-      return markdown.replace(/\n{3,}/g, '\n\n');
+      return collapseBlankLines(markdown);
 
     } catch (error) {
       console.error('Error al formatear conversación a Markdown:', error);
@@ -60,6 +69,63 @@ window.IAChatExporterExporter = {
     }
   }
 };
+
+/**
+ * Avisa de los mensajes sin contenido, porque un hueco en el archivo pasaría desapercibido.
+ *
+ * @param {Array<{author: string, text: string}>} messages - Mensajes ya convertidos.
+ * @returns {string} Aviso o cadena vacía si todos tienen contenido.
+ */
+function getEmptyMessagesWarning(messages) {
+  const emptyCount = messages.filter(msg => msg.text === '').length;
+  return emptyCount > 0 ? `Exportación incompleta: ${emptyCount} mensaje(s) salieron sin contenido.` : '';
+}
+
+/**
+ * Reduce los saltos de línea sobrantes sin tocar los bloques de código, porque ahí las líneas
+ * en blanco forman parte del contenido original y eliminarlas alteraría el código exportado.
+ *
+ * @param {string} markdown - Documento Markdown completo.
+ * @returns {string} Documento sin saltos de línea sobrantes fuera del código.
+ */
+function collapseBlankLines(markdown) {
+  // Al usar un grupo de captura, split deja los bloques de código en las posiciones impares.
+  return markdown
+    .split(/(^```[\s\S]*?^```$)/m)
+    .map((part, index) => (index % 2 === 1 ? part : part.replace(/\n{3,}/g, '\n\n')))
+    .join('');
+}
+
+/**
+ * Obtiene la fórmula original. Las webs la dibujan duplicada (una versión visual y otra accesible),
+ * así que leer su texto repetiría o perdería el contenido.
+ *
+ * @param {HTMLElement} node - Contenedor de la fórmula.
+ * @returns {string} Fórmula entre signos de dólar, o texto simple si no tiene notación matemática.
+ */
+function convertMathToMarkdown(node) {
+  const annotation = node.querySelector('annotation[encoding="application/x-tex"]');
+  const visual = node.querySelector('.katex-html');
+  const formula = (node.getAttribute('data-math') ||
+    (annotation || visual || node).textContent).trim();
+
+  if (node.classList.contains('math-block') || node.closest('.katex-display')) {
+    return `\n\n$$\n${formula}\n$$\n\n`;
+  }
+  return /[\\^_{}=]/.test(formula) ? `$${formula}$` : formula;
+}
+
+/**
+ * Genera una marca de texto para una imagen. No se enlaza el origen porque las plataformas usan
+ * URLs temporales o privadas que dejarían enlaces rotos en el archivo exportado.
+ *
+ * @param {HTMLImageElement} imageNode - Imagen del DOM.
+ * @returns {string} Indicador de la presencia de la imagen.
+ */
+function convertImageToMarkdown(imageNode) {
+  const alt = (imageNode.getAttribute('alt') || '').replace(/\s+/g, ' ').replace(/^[\s,]+/, '').trim();
+  return alt ? `[🖼️ Imagen: ${alt}]` : '[🖼️ Imagen]';
+}
 
 /**
  * Convierte de manera recursiva un nodo HTML a formato Markdown plano.
@@ -80,8 +146,31 @@ function convertNodeToMarkdown(node) {
     return '';
   }
 
+  // Ignorar elementos ocultos o destinados únicamente a lectores de pantalla para evitar duplicar textos.
+  const classes = Array.from(node.classList || []);
+  if (classes.includes('sr-only') || 
+      classes.includes('hidden') || 
+      node.getAttribute('aria-hidden') === 'true' ||
+      (node.style && node.style.display === 'none')) {
+    return '';
+  }
+
   const tagName = node.tagName.toLowerCase();
-  
+
+  if (node.hasAttribute('data-math') || classes.includes('katex')) {
+    return convertMathToMarkdown(node);
+  }
+
+  if (tagName === 'img') {
+    return convertImageToMarkdown(node);
+  }
+
+  // El texto de los botones es interfaz (copiar, editar), no conversación. Se conservan sus
+  // imágenes porque las plataformas suelen envolver las miniaturas adjuntas en un botón.
+  if (tagName === 'button') {
+    return Array.from(node.querySelectorAll('img')).map(convertNodeToMarkdown).join('');
+  }
+
   // Manejo de bloques de código preformateados.
   if (tagName === 'pre') {
     const codeElement = node.querySelector('code') || node;
@@ -99,7 +188,7 @@ function convertNodeToMarkdown(node) {
   
   // Código en línea.
   if (tagName === 'code') {
-    return ` \`${node.textContent}\` `;
+    return `\`${node.textContent}\``;
   }
 
   // Procesamiento estructurado de tablas HTML a Markdown.
@@ -125,6 +214,8 @@ function convertNodeToMarkdown(node) {
       return `*${childrenMarkdown}*`;
     case 'br':
       return '\n';
+    case 'hr':
+      return '\n\n---\n\n';
     case 'h1': return `\n\n# ${childrenMarkdown.trim()}\n\n`;
     case 'h2': return `\n\n## ${childrenMarkdown.trim()}\n\n`;
     case 'h3': return `\n\n### ${childrenMarkdown.trim()}\n\n`;
@@ -152,11 +243,22 @@ function convertNodeToMarkdown(node) {
     case 'li':
       return `- ${childrenMarkdown.trim()}\n`;
     case 'blockquote':
-      return `\n> ${childrenMarkdown.trim().replace(/\n/g, '\n> ')}\n\n`;
+      return `\n> ${collapseBlankLines(childrenMarkdown.trim()).replace(/\n/g, '\n> ')}\n\n`;
     default:
       // Etiquetas de contenedor neutras (div, span, section) solo propagan sus textos.
       return childrenMarkdown;
   }
+}
+
+/**
+ * Convierte una celda conservando su formato. Se deja en una sola línea porque un salto
+ * dentro de una celda rompe la tabla en Markdown.
+ * 
+ * @param {HTMLElement} cell - Celda de la tabla.
+ * @returns {string} Contenido de la celda en Markdown.
+ */
+function convertCellToMarkdown(cell) {
+  return convertNodeToMarkdown(cell).trim().replace(/\s*\n\s*/g, ' ').replace(/\|/g, '\\|');
 }
 
 /**
@@ -178,7 +280,7 @@ function parseHtmlTableToMarkdown(tableNode) {
     const headerCells = Array.from(firstRow.querySelectorAll('th, td'));
     columnCount = headerCells.length;
     
-    const headers = headerCells.map(cell => cell.textContent.trim().replace(/\|/g, '\\|'));
+    const headers = headerCells.map(convertCellToMarkdown);
     markdownTable += `| ${headers.join(' | ')} |\n`;
     
     // Creamos la línea divisoria del encabezado Markdown.
@@ -187,8 +289,9 @@ function parseHtmlTableToMarkdown(tableNode) {
 
     // Procesamos las filas restantes de datos.
     for (let i = 1; i < rows.length; i++) {
-      const cells = Array.from(rows[i].querySelectorAll('td'));
-      const rowData = cells.map(cell => cell.textContent.trim().replace(/\|/g, '\\|'));
+      // Se incluyen los th porque algunas tablas los usan como encabezado de fila.
+      const cells = Array.from(rows[i].querySelectorAll('th, td'));
+      const rowData = cells.map(convertCellToMarkdown);
       
       // Rellenamos con celdas vacías si la fila tiene menos celdas que la cabecera.
       while (rowData.length < columnCount) {

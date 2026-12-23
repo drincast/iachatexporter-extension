@@ -21,3 +21,6 @@ dist/
 *.zip
 *.crx
 "@
+
+#carpeta para archivos de pruebas
+temp/

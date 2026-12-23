@@ -26,91 +26,102 @@
 // Listener para recibir los mensajes del popup de la extensión.
 browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
   if (request.action === 'exportChat') {
-    try {
-      const hostname = window.location.hostname;
-      let platform = '';
-      let parser = null;
-
-      // 1. Detección de la plataforma y asignación de su parser correspondiente.
-      if (hostname.includes('gemini.google.com')) {
-        platform = 'Gemini';
-        parser = window.IAChatExporterGeminiParser;
-      } else if (hostname.includes('claude.ai')) {
-        platform = 'Claude';
-        parser = window.IAChatExporterClaudeParser;
-      } else if (hostname.includes('chatgpt.com') || hostname.includes('chat.openai.com')) {
-        platform = 'ChatGPT';
-        parser = window.IAChatExporterChatGPTParser;
-      }
-
-      // Si no hay parser inyectado o soportado para esta pestaña, respondemos con error.
-      if (!parser) {
-        sendResponse({ success: false, error: 'Plataforma no soportada o parser no cargado.' });
-        return;
-      }
-
-      // 2. Extracción de los datos del chat en caliente desde el DOM.
-      const rawChatData = parser.parseChat();
-      if (!rawChatData || !rawChatData.messages || rawChatData.messages.length === 0) {
-        sendResponse({ success: false, error: 'No se encontraron mensajes en esta conversación.' });
-        return;
-      }
-
-      // 3. Normalización al modelo de datos común del plugin.
-      const normalizedChat = window.IAChatExporterParser.normalizeChat(
-        rawChatData.title,
-        platform,
-        rawChatData.messages
-      );
-
-      // 4. Conversión a texto Markdown con Frontmatter YAML.
-      const markdownContent = window.IAChatExporterExporter.exportToMarkdown(
-        normalizedChat,
-        request.tags || []
-      );
-
-      // 5. Creación del nombre del archivo descargado.
-      // Se genera un nombre en kebab-case limpio para mantener el orden local.
-      const todayStr = normalizedChat.date;
-      const fileSlug = slugify(normalizedChat.title);
-      const filename = `IAChatExporter-${platform.toLowerCase()}-${fileSlug}-${todayStr}.md`;
-
-      // 6. Generación del payload de descarga según la configuración seleccionada.
-      const downloadPayload = {
-        action: 'downloadFile',
-        filename: filename
-      };
-
-      if (request.useBase64) {
-        // Se codifica en base64 para evitar problemas de codificación de caracteres especiales (tildes, emojis) en la descarga (solo soportado en Chrome).
-        const base64Content = btoa(unescape(encodeURIComponent(markdownContent)));
-        downloadPayload.url = `data:text/markdown;charset=utf-8;base64,${base64Content}`;
-      } else {
-        // Se pasa el contenido en texto plano para que el service worker cree un Blob local compatible con todos los navegadores (Firefox requiere esto).
-        downloadPayload.content = markdownContent;
-      }
-
-      // 7. Envío al Service Worker (background.js) para ejecutar la descarga física.
-      browser.runtime.sendMessage(downloadPayload, (downloadResponse) => {
-        if (browser.runtime.lastError) {
-          console.error('Error de mensajería en la descarga:', browser.runtime.lastError);
-          sendResponse({ success: false, error: browser.runtime.lastError.message });
-        } else if (downloadResponse && downloadResponse.success) {
-          sendResponse({ success: true });
-        } else {
-          sendResponse({ success: false, error: downloadResponse ? downloadResponse.error : 'Error desconocido al descargar.' });
-        }
-      });
-
-    } catch (error) {
-      // Capturamos cualquier error en tiempo de ejecución para dar feedback preciso en el popup.
-      console.error('Fallo en el script de contenido al exportar:', error);
-      sendResponse({ success: false, error: error.message });
-    }
-
+    handleExport(request, sendResponse);
     return true; // Mantiene el canal abierto para responder asíncronamente tras la descarga.
   }
 });
+
+/**
+ * Orquesta la exportación. Es asíncrona porque algunos parsers deben recorrer el chat para cargarlo entero.
+ * 
+ * @param {object} request - Opciones enviadas por el popup.
+ * @param {Function} sendResponse - Callback para informar del resultado al popup.
+ */
+async function handleExport(request, sendResponse) {
+  try {
+    const hostname = window.location.hostname;
+    let platform = '';
+    let parser = null;
+
+    // 1. Detección de la plataforma y asignación de su parser correspondiente.
+    if (hostname.includes('gemini.google.com')) {
+      platform = 'Gemini';
+      parser = window.IAChatExporterGeminiParser;
+    } else if (hostname.includes('claude.ai')) {
+      platform = 'Claude';
+      parser = window.IAChatExporterClaudeParser;
+    } else if (hostname.includes('chatgpt.com') || hostname.includes('chat.openai.com')) {
+      platform = 'ChatGPT';
+      parser = window.IAChatExporterChatGPTParser;
+    }
+
+    // Si no hay parser inyectado o soportado para esta pestaña, respondemos con error.
+    if (!parser) {
+      sendResponse({ success: false, error: 'Plataforma no soportada o parser no cargado.' });
+      return;
+    }
+
+    // 2. Extracción de los datos del chat en caliente desde el DOM.
+    const rawChatData = await parser.parseChat();
+    if (!rawChatData || !rawChatData.messages || rawChatData.messages.length === 0) {
+      sendResponse({ success: false, error: 'No se encontraron mensajes en esta conversación.' });
+      return;
+    }
+
+    // 3. Normalización al modelo de datos común del plugin.
+    const normalizedChat = window.IAChatExporterParser.normalizeChat(
+      rawChatData.title,
+      platform,
+      rawChatData.messages
+    );
+
+    normalizedChat.warning = rawChatData.warning || '';
+
+    // 4. Conversión a texto Markdown con Frontmatter YAML.
+    const markdownContent = window.IAChatExporterExporter.exportToMarkdown(
+      normalizedChat,
+      request.tags || []
+    );
+
+    // 5. Creación del nombre del archivo descargado.
+    // Se genera un nombre en kebab-case limpio para mantener el orden local.
+    const todayStr = normalizedChat.date;
+    const fileSlug = slugify(normalizedChat.title);
+    const filename = `IAChatExporter-${platform.toLowerCase()}-${fileSlug}-${todayStr}.md`;
+
+    // 6. Generación del payload de descarga según la configuración seleccionada.
+    const downloadPayload = {
+      action: 'downloadFile',
+      filename: filename
+    };
+
+    if (request.useBase64) {
+      // Se codifica en base64 para evitar problemas de codificación de caracteres especiales (tildes, emojis) en la descarga (solo soportado en Chrome).
+      const base64Content = btoa(unescape(encodeURIComponent(markdownContent)));
+      downloadPayload.url = `data:text/markdown;charset=utf-8;base64,${base64Content}`;
+    } else {
+      // Se pasa el contenido en texto plano para que el service worker cree un Blob local compatible con todos los navegadores (Firefox requiere esto).
+      downloadPayload.content = markdownContent;
+    }
+
+    // 7. Envío al Service Worker (background.js) para ejecutar la descarga física.
+    browser.runtime.sendMessage(downloadPayload, (downloadResponse) => {
+      if (browser.runtime.lastError) {
+        console.error('Error de mensajería en la descarga:', browser.runtime.lastError);
+        sendResponse({ success: false, error: browser.runtime.lastError.message });
+      } else if (downloadResponse && downloadResponse.success) {
+        sendResponse({ success: true });
+      } else {
+        sendResponse({ success: false, error: downloadResponse ? downloadResponse.error : 'Error desconocido al descargar.' });
+      }
+    });
+
+  } catch (error) {
+    // Capturamos cualquier error en tiempo de ejecución para dar feedback preciso en el popup.
+    console.error('Fallo en el script de contenido al exportar:', error);
+    sendResponse({ success: false, error: error.message });
+  }
+}
 
 /**
  * Convierte un texto a formato amigable de nombres de archivos (kebab-case).

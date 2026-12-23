@@ -22,6 +22,12 @@
  * privileges de Chrome/Firefox, como la gestión avanzada de descargas o la mensajería persistente.
  */
 
+// Chrome solo carga este archivo en el Service Worker e ignora la lista "scripts" del manifest, así que
+// el alias `browser` debe importarse aquí. Firefox ya lo define de forma nativa.
+if (typeof browser === 'undefined' && typeof importScripts === 'function') {
+  importScripts('compat/browser-polyfill.js');
+}
+
 // Escucha mensajes enviados desde el content script o el popup para realizar tareas en segundo plano.
 browser.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // Se procesa la solicitud de descarga de archivo Markdown.
