@@ -5,6 +5,45 @@ Archivo muestra lo mas actual al inicio
 
 ---
 
+## [2026-12-21 / 2026-12-22] Sesión 6 — Parsers actualizados, Fase 6 y documentación
+
+### Tareas Realizadas
+- **Exportador**: marca `[🖼️ Imagen: alt]` para imágenes, exclusión del texto de los botones, conservación de las líneas en blanco dentro de los bloques de código e inclusión de celdas `<th>` en las filas de datos de las tablas.
+- **Service Worker**: `background.js` carga el polyfill con `importScripts()` cuando el navegador no define `browser`.
+- **Documentación**: `AGENTS.md`, `README.md` y backlog alineados con el estado real.
+- **Plan**: `plans/implementation_plan_fase6_inconsistencias.md`.
+- **Claude.ai**: los selectores de las respuestas estaban obsoletos y solo se exportaban los mensajes del usuario. Se reescribió `parsers/claude.js` con `data-testid`, marcas para archivos e imágenes y recorrido del chat.
+- **ChatGPT**: la web cambió por completo y `data-message-author-role` ya no existe. Se reescribió `parsers/chatgpt.js`, que traduce los componentes nuevos (citas, etiquetas, opciones, separadores) a HTML corriente.
+- **Gemini**: se eliminan los rótulos para lectores de pantalla y la etiqueta del lenguaje, y se cargan los mensajes antiguos subiendo al inicio.
+- **Exportador**: las celdas de tabla conservan su formato y sus enlaces, y se admiten separadores `<hr>`.
+
+### Decisiones de Arquitectura y Diseño
+- Claude.ai y ChatGPT descargan de la página los mensajes alejados de la zona visible. Se acordó con el autor recorrer el chat automáticamente y copiar cada mensaje mientras está cargado, en lugar de usar una API interna.
+- `parseChat()` pasa a ser asíncrona. El recorrido común vive en `content/parser.js`.
+- Si falta contenido, el aviso se escribe en el propio archivo, porque el popup puede cerrarse antes de mostrarlo.
+
+### Problemas Encontrados y Resueltos
+- **ChatGPT mezclaba chats**: conserva ocultas las conversaciones visitadas. El parser tomaba la página entera como zona del chat y no la recorría. Ahora solo se tienen en cuenta los elementos dibujados (`getRenderedElements`).
+- **ChatGPT omitía los mensajes más antiguos**: llegan de la red al alcanzar el inicio, así que el recorrido espera a que el chat deje de crecer.
+- **Gemini perdía los bloques YAML**: los muestra en un visor de árbol y guarda el original en un `<pre>` oculto, del que ahora se lee.
+- **Fórmulas duplicadas o vacías en Gemini**: se usa la fórmula original de `data-math`.
+- **Gemini dejaba vacíos los mensajes del usuario de una sola línea**: la web los marca con `aria-hidden="true"`. El parser retira esa marca, y el exportador avisa si algún mensaje sale sin contenido.
+- **ChatGPT añade tarjetas de propaganda** con miniaturas al final de algunas respuestas, y se exportan como imágenes. Sin resolver: por ahora cada una sale en su línea.
+
+### Verificación Realizada
+- **Chats reales en Edge:** Claude.ai (11 mensajes y 11 respuestas), ChatGPT (3 y 3 con 17 tablas; 11 y 11 con 18 bloques de código) y Gemini (19 y 19 con 47 bloques de código).
+- **Chats reales en Firefox:** Claude.ai (16 y 16), correcto. ChatGPT (1 y 1) y Gemini (5 y 5), con los fallos descritos arriba.
+- **Páginas de prueba simuladas:** chats largos con descarga de mensajes en las tres plataformas.
+
+### Pendiente para cerrar las Fases 5 y 6
+- **Chrome:** no se ha probado en esta sesión. Exportar un chat de cada plataforma.
+- **Edge y Firefox:** repetir las exportaciones de Gemini y ChatGPT con la última versión del código, probada solo con páginas simuladas.
+- ChatGPT con imágenes y archivos subidos por el usuario.
+- Gemini: repetir la exportación con mensajes de una sola línea, en Edge y Firefox. Las validaciones anteriores contaron mensajes, no si tenían texto.
+- ChatGPT: excluir la propaganda sin perder las imágenes propias del chat.
+
+---
+
 ## [2026-06-13] Sesión 5 — Soporte ChatGPT (Fase 5)
 
 ### Tareas Realizadas
